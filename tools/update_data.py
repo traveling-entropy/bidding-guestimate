@@ -12,7 +12,7 @@ CATALOG_JSON  recognizer/data/catalog.json
 --current     recognizer result folders of your own boards from the CURRENT conditions (e.g. after the game
               started dealing richer boards). They get --current-share of all the weight; older boards and
               show-off boards share the rest. A board listed in both --mine and --current counts as current.
---current-share F   share of the weight for --current boards (default 0.8)
+--current-share F   share of the weight for --current boards (default 0.7, chosen by leave-one-out on 12 games)
 Only boards verified against the on-screen board value are used.
 
 Bias correction: show-off boards are weighted by exp(-beta * value), with beta chosen so their weighted
@@ -52,7 +52,7 @@ def main():
     args = sys.argv[1:]
     if not args or '--showoff' not in args: sys.exit(__doc__)
     cat = json.load(open(args[0], encoding='utf-8'))
-    showoff, mine, current, cur, target, share = [], [], [], None, None, 0.8
+    showoff, mine, current, cur, target, share = [], [], [], None, None, 0.7
     it = iter(args[1:])
     for a in it:
         if a == '--showoff': cur = showoff

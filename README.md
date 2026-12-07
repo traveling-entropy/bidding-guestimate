@@ -89,4 +89,4 @@ If your recent games run clearly richer or cheaper than older ones, keep those g
 
     python3 tools/update_data.py CATALOG --showoff results_all --mine results_my --current results_now
 
-Current boards get 80% of the weight (`--current-share 0.8`); older games and show-off boards share the rest.
+Current boards get 70% of the weight (`--current-share 0.7`); older games and show-off boards share the rest.

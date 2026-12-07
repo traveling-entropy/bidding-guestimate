@@ -12,7 +12,7 @@ export const COLS = 12, ROWS = 10;
 export const FIELDS = ['count', 'total', 'avg', 'tiles', 'max', 'one'];
 
 export const DEFAULT_SETTINGS = {
-  avgMeans: 'item', zMax: 3, valueCap: null, useLimits: true, tileMin: 88, tileMax: 120, maxCopies: 6,
+  avgMeans: 'item', zMax: 3, valueCap: null, spread: 1.3, useLimits: true, tileMin: 88, tileMax: 120, maxCopies: 6,
   startBid: 600000, bidStep: 500000, loserShare: 0.25, useValuePrior: true,
 };
 
@@ -486,7 +486,11 @@ export function sample(model, clues, s, opts = {}) {
       }
     }
   }
-  const use = results.length >= 200 ? results : results.concat(near);
+  let use = results.length >= 200 ? results : results.concat(near);
+  // calibration: on held-out games the sampled boards were too tightly bunched, so the real value fell outside the
+  // 90% range far too often; widening their spread around the average by `spread` (about 1.3) made the range honest
+  const k = s.spread && s.spread > 0 ? s.spread : 1;
+  if (k !== 1 && use.length) { const m = use.reduce((a, b) => a + b, 0) / use.length; use = use.map(v => Math.max(0, m + k * (v - m))); }
   const quality = results.length >= 200 ? 'exact' : (use.length >= 100 ? 'approx' : (use.length ? 'weak' : 'none'));
   if (!use.length) return { quality, n: 0, exact: results.length };
   const sorted = Float64Array.from(use).sort();
