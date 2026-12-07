@@ -12,7 +12,7 @@ export const COLS = 12, ROWS = 10;
 export const FIELDS = ['count', 'total', 'avg', 'tiles', 'max', 'one'];
 
 export const DEFAULT_SETTINGS = {
-  avgMeans: 'item', zMax: 3, valueCap: null, spread: 1.3, useLimits: true, tileMin: 88, tileMax: 120, maxCopies: 6,
+  avgMeans: 'item', zMax: 6, valueCap: null, spread: 1.5, useLimits: true, tileMin: 88, tileMax: 120, maxCopies: 6,
   startBid: 600000, bidStep: 500000, loserShare: 0.25, useValuePrior: true,
 };
 
@@ -110,6 +110,18 @@ export function limits(model, s, clues) {
     L.rHi = o.rarityMax.map(v => v + 3);
     L.rHi[0] = Math.min(L.rHi[0], s.zMax);
     L.nLo = Math.max(0, o.itemsMin - 5); L.nHi = o.itemsMax + 6;
+  }
+  // what the player has actually seen beats any learned or default limit: stretch limits to fit the clues
+  // (a board with 4 Z items once made every estimate vanish because of the old 3-Z rule)
+  const cnt = gi => clues ? num(rowOf(clues, gi).count) : null, til = gi => clues ? num(rowOf(clues, gi).tiles) : null;
+  const seenR = [0, 0, 0, 0, 0]; let seenN = 0;
+  for (const rv of (clues && clues.reveals) || []) { seenN++; const r = rv.item !== null && rv.item !== undefined ? model.items[rv.item].r : rv.rarity; if (r !== null && r !== undefined) seenR[r]++; }
+  const zc = Math.max(cnt(1) ?? 0, seenR[0]); if (zc > L.zMax) L.zMax = zc;
+  const tt = til(0); if (tt !== null) { L.tMin = Math.min(L.tMin, tt); L.tMax = Math.max(L.tMax, tt); }
+  if (L.rLo) {
+    for (let r = 0; r < 5; r++) { const c = cnt(1 + r); if (c !== null) { L.rLo[r] = Math.min(L.rLo[r], c); L.rHi[r] = Math.max(L.rHi[r], c); } L.rHi[r] = Math.max(L.rHi[r], seenR[r]); }
+    const n = cnt(0); if (n !== null) { L.nLo = Math.min(L.nLo, n); L.nHi = Math.max(L.nHi, n); }
+    L.nHi = Math.max(L.nHi, seenN);
   }
   return L;
 }
@@ -488,7 +500,7 @@ export function sample(model, clues, s, opts = {}) {
   }
   let use = results.length >= 200 ? results : results.concat(near);
   // calibration: on held-out games the sampled boards were too tightly bunched, so the real value fell outside the
-  // 90% range far too often; widening their spread around the average by `spread` (about 1.3) made the range honest
+  // 90% range far too often; widening their spread around the average by `spread` (1.5, from leave-one-out on 19 games) made the range honest
   const k = s.spread && s.spread > 0 ? s.spread : 1;
   if (k !== 1 && use.length) { const m = use.reduce((a, b) => a + b, 0) / use.length; use = use.map(v => Math.max(0, m + k * (v - m))); }
   const quality = results.length >= 200 ? 'exact' : (use.length >= 100 ? 'approx' : (use.length ? 'weak' : 'none'));

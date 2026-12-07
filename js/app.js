@@ -1,7 +1,7 @@
-import { DATA } from './data.js?v=202612070517';
-import { STR } from './i18n.js?v=202612070517';
-import { readReveals, identifyItems } from './ingame.js?v=202612070517';
-import { prepare, solveBounds, bidTable, allowedFor, prefixTiles, SHAPES, COLS, ROWS, DEFAULT_SETTINGS } from './engine.js?v=202612070517';
+import { DATA } from './data.js?v=202612070603';
+import { STR } from './i18n.js?v=202612070603';
+import { readReveals, identifyItems } from './ingame.js?v=202612070603';
+import { prepare, solveBounds, bidTable, allowedFor, prefixTiles, SHAPES, COLS, ROWS, DEFAULT_SETTINGS } from './engine.js?v=202612070603';
 
 const model = prepare(DATA);
 const RNAMES = ['Z', 'S', 'A', 'B', 'C'];
@@ -18,6 +18,10 @@ try {
   if (saved && saved.clues) state = { ...state, ...saved, settings: { ...DEFAULT_SETTINGS, ...saved.settings }, selected: null };
   // the old default 10,000,000 cap turned out to be wrong (boards above 10M happen): drop it from saved settings
   if (state.settings.valueCap === 10000000) state.settings.valueCap = null;
+  // the range widening default moved from 1.3 to 1.5 after more games: move saved defaults along
+  if (state.settings.spread === 1.3) state.settings.spread = 1.5;
+  // a board with 4 Z items turned up, so the old default of at most 3 was wrong
+  if (state.settings.zMax === 3) state.settings.zMax = 6;
 } catch (e) { /* storage unavailable */ }
 const save = () => { try { localStorage.setItem('bg-state', JSON.stringify({ clues: state.clues, settings: state.settings })); } catch (e) { } };
 let lang = 'zh';
@@ -209,7 +213,7 @@ $('btn-reset').onclick = () => {
 };
 
 // ------------------------------------------------------------------ computation
-const worker = new Worker(new URL('./worker.js?v=202612070517', import.meta.url), { type: 'module' });
+const worker = new Worker(new URL('./worker.js?v=202612070603', import.meta.url), { type: 'module' });
 let glpkP = import('../vendor/glpk.js').then(m => m.default()).catch(err => { console.error(err); return null; });
 let reqId = 0, last = { bounds: null, post: null };
 let timer = null;
