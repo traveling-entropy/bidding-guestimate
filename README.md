@@ -81,3 +81,12 @@ Not handled yet: reveals that show the item picture, grey shape-only reveals, ph
 
 Run `python3 tools/bump_version.py` before you commit. It stamps a new version on every link between the site's files,
 so visitors' browsers load the new JavaScript and CSS right away instead of mixing cached old files with new ones.
+
+## When the game's boards change
+
+If your recent games run clearly richer or cheaper than older ones, keep those games in their own folder
+(e.g. `my_games_now/`, recognized into `results_now/`) and pass it with `--current`:
+
+    python3 tools/update_data.py CATALOG --showoff results_all --mine results_my --current results_now
+
+Current boards get 80% of the weight (`--current-share 0.8`); older games and show-off boards share the rest.
