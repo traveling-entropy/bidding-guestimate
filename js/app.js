@@ -1,7 +1,7 @@
-import { DATA } from './data.js?v=202612070603';
-import { STR } from './i18n.js?v=202612070603';
-import { readReveals, identifyItems } from './ingame.js?v=202612070603';
-import { prepare, solveBounds, bidTable, allowedFor, prefixTiles, SHAPES, COLS, ROWS, DEFAULT_SETTINGS } from './engine.js?v=202612070603';
+import { DATA } from './data.js?v=202612080657';
+import { STR } from './i18n.js?v=202612080657';
+import { readReveals, identifyItems } from './ingame.js?v=202612080657';
+import { prepare, solveBounds, bidTable, allowedFor, prefixTiles, SHAPES, COLS, ROWS, DEFAULT_SETTINGS } from './engine.js?v=202612080657';
 
 const model = prepare(DATA);
 const RNAMES = ['Z', 'S', 'A', 'B', 'C'];
@@ -213,7 +213,7 @@ $('btn-reset').onclick = () => {
 };
 
 // ------------------------------------------------------------------ computation
-const worker = new Worker(new URL('./worker.js?v=202612070603', import.meta.url), { type: 'module' });
+const worker = new Worker(new URL('./worker.js?v=202612080657', import.meta.url), { type: 'module' });
 let glpkP = import('../vendor/glpk.js').then(m => m.default()).catch(err => { console.error(err); return null; });
 let reqId = 0, last = { bounds: null, post: null };
 let timer = null;
@@ -244,14 +244,20 @@ async function compute() {
     if (id !== reqId || (bounds && bounds.infeasible)) return;
     const seeds = bounds && bounds.seeds;
     let best = post, n = post && post.ok && post.res ? post.res.n : 0;
-    const tries = [[seeds, null], [seeds, { seed: 999, chains: 12 }], [seeds, { seed: 4242, burn: 80000 }]].filter(([s, m]) => s || m);
+    // several averages (above all decimal ones) can leave so few boards that random search misses them all: then
+    // first ask the HiGHS solver for a board that fits, and sample from there
+    const hasAvg = ['all', 'R', 'T'].some(k => [].concat(clues.chart[k]).some(r => r && r.avg !== null && r.avg !== ''));
+    const guess = post && post.ok && post.res ? post.res.bestPer : null;
+    const tries = [...(hasAvg ? [[null, { avgSeeds: true, guess }]] : []), [seeds, null], [seeds, { seed: 999, chains: 12 }], [seeds, { seed: 4242, burn: 80000 }]].filter(([s, m]) => s || m);
     for (const [s, m] of tries) {
       if (n >= 200) break;
+      if (m && m.avgSeeds) setStatus(T().deepSearch, 'warn');
       const again = await runWorker(s, m);
       if (id !== reqId) return;
       const n2 = again.ok && again.res ? again.res.n : 0;
       if (n2 > n) { best = again; n = n2; last.post = again; renderResults(); }
     }
+    if (id === reqId) renderResults();   // put back the final status (the deep-search note is only for while it runs)
   });
   boundsP.then(bounds => { if (id !== reqId) return; last.bounds = bounds; renderResults(); });
 }

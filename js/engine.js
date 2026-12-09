@@ -10,6 +10,7 @@
 export const SHAPES = [[1, 1], [2, 1], [1, 2], [2, 2], [3, 2], [2, 3], [3, 3], [4, 3], [3, 4]];
 export const COLS = 12, ROWS = 10;
 export const FIELDS = ['count', 'total', 'avg', 'tiles', 'max', 'one'];
+const STEP = 1;                          // energy for missing an average clue at all
 
 export const DEFAULT_SETTINGS = {
   avgMeans: 'item', zMax: 6, valueCap: null, spread: 1.5, useLimits: true, tileMin: 88, tileMax: 120, maxCopies: 6,
@@ -170,6 +171,9 @@ export function buildLP(model, clues, s, direction, G) {
       // |sum v - avg * k| <= k  (allows for rounding of the displayed average)
       add(`a${gi}lo`, sumVars(inG, i => i.v - (avg - 1) * per(i)), G.GLP_LO, 0, 0);
       add(`a${gi}hi`, sumVars(inG, i => i.v - (avg + 1) * per(i)), G.GLP_UP, 0, 0);
+      // an average is only shown for a row that has items: without this, an empty row met the two rules above
+      // trivially, so the bounds were wrong and the solver's starting boards skipped the averaged rows
+      add(`a${gi}n`, sumVars(inG, () => 1), G.GLP_LO, 1, 0);
     }
     if (mx !== null) {
       items.filter(i => inG(i) && i.v > mx).forEach(i => { bounds[i.k].type = G.GLP_FX; bounds[i.k].lb = 0; bounds[i.k].ub = 0; });
@@ -240,6 +244,95 @@ export async function solveBounds(model, clues, s, glpk, mipSeconds = 1.5) {
   return out;
 }
 
+// ------------------------------------------------------------------ starting boards for averages (HiGHS)
+// Several averages at once (above all decimal ones, and type rows whose item count you don't know) leave very few
+// boards that fit, and the sampler can't find them by small changes. A decimal average only fits some item counts
+// (see kGap in the sampler), so: guess each averaged row's count from the counts it allows, starting near the
+// sampler's best try, FIX those counts, and ask the HiGHS solver for one board that fits everything. With the counts
+// fixed that takes well under a second, where an open search ran out of time. The boards it finds only start the
+// sampler: whether a board counts as a match is exactly the same rule as before.
+export function lpText(lp, G) {
+  const term = vs => vs.length ? vs.map((v, i) => `${v.coef < 0 ? '- ' : (i ? '+ ' : '')}${Math.abs(v.coef)} ${v.name}`).join(' ') : '0 x0';
+  const L = ['Minimize', ' obj: ' + term(lp.objective.vars.filter(v => v.coef !== 0)), 'Subject To'];
+  for (const r of lp.subjectTo) {
+    if (!r.vars.length) continue;
+    const { type, lb, ub } = r.bnds, t = term(r.vars);
+    if (type === G.GLP_FX) L.push(` ${r.name}: ${t} = ${lb}`);
+    else if (type === G.GLP_LO) L.push(` ${r.name}: ${t} >= ${lb}`);
+    else if (type === G.GLP_UP) L.push(` ${r.name}: ${t} <= ${ub}`);
+    else if (type === G.GLP_DB) { L.push(` ${r.name}_l: ${t} >= ${lb}`); L.push(` ${r.name}_u: ${t} <= ${ub}`); }
+  }
+  L.push('Bounds');
+  for (const b of lp.bounds) L.push(b.type === G.GLP_FX ? ` ${b.name} = ${b.lb}` : b.type === G.GLP_DB ? ` ${b.lb} <= ${b.name} <= ${b.ub}` : ` ${b.name} >= ${b.lb}`);
+  if (lp.generals.length) L.push('General', ' ' + lp.generals.join(' '));
+  if (lp.binaries.length) L.push('Binary', ' ' + lp.binaries.join(' '));
+  L.push('End');
+  return L.join('\n');
+}
+// counts k an average can belong to (prices come in steps of `u`; |sum - avg*k| <= k is the usual match rule)
+export function avgCounts(model, g, avg, kMax) {
+  const gcd = (a, b) => b ? gcd(b, a % b) : a;
+  const u = model.items.filter(i => inGroup(i, g)).reduce((a, i) => gcd(a, i.v), 0) || 1;
+  const ks = []; for (let k = 1; k <= kMax; k++) if (Math.floor((avg * k + k) / u) * u >= avg * k - k) ks.push(k);
+  return ks;
+}
+// one solve where the solver itself picks each averaged row's count: a 0/1 choice per allowed count k, with the row's
+// sum held to avg*k ± k for the chosen k. This lets it branch on the count instead of on single items.
+export function avgPickLP(model, clues, s, G, kCap = 40) {
+  const lp = buildLP(model, clues, s, 'min', G), L = limits(model, s, clues), per = i => (s.avgMeans === 'tile' ? i.n : 1);
+  lp.objective.vars = [];
+  model.groups.forEach((g, gi) => {
+    const row = rowOf(clues, gi), avg = num(row.avg);
+    if (avg === null) return;
+    const known = s.avgMeans === 'tile' ? num(row.tiles) : num(row.count);
+    const ks = known !== null ? [known] : avgCounts(model, g, avg, Math.min(kCap, s.avgMeans === 'tile' ? L.tMax : (L.nHi || 60)));
+    if (!ks.length) return;
+    const z = k => `z${gi}_${k}`, inG = model.items.filter(i => inGroup(i, g));
+    ks.forEach(k => lp.binaries.push(z(k)));
+    lp.subjectTo.push({ name: `zp${gi}`, vars: ks.map(k => ({ name: z(k), coef: 1 })), bnds: { type: G.GLP_FX, lb: 1, ub: 1 } });
+    lp.subjectTo.push({ name: `zk${gi}`, vars: [...inG.map(i => ({ name: 'x' + i.k, coef: per(i) })), ...ks.map(k => ({ name: z(k), coef: -k }))], bnds: { type: G.GLP_FX, lb: 0, ub: 0 } });
+    lp.subjectTo.push({ name: `zl${gi}`, vars: [...inG.map(i => ({ name: 'x' + i.k, coef: i.v })), ...ks.map(k => ({ name: z(k), coef: -(avg * k - k) }))], bnds: { type: G.GLP_LO, lb: 0, ub: 0 } });
+    lp.subjectTo.push({ name: `zu${gi}`, vars: [...inG.map(i => ({ name: 'x' + i.k, coef: i.v })), ...ks.map(k => ({ name: z(k), coef: -(avg * k + k) }))], bnds: { type: G.GLP_UP, lb: 0, ub: 0 } });
+  });
+  return lp;
+}
+// G: glpk constants (for buildLP); highs: a loaded HiGHS module; guess[gi]: the sampler's best count per row.
+// First: guess each averaged row's count (allowed counts nearest the guess), fix them, solve; a wrong guess is usually
+// ruled out in a fraction of a second. If no guess works: one solve that picks the counts itself (slower, surer).
+export function avgSeeds(model, clues, s, G, highs, guess, { budgetMs = 12000, guessMs = 5000, perSolve = 1.5 } = {}) {
+  if (!clues.chart) return [];
+  const t0 = Date.now(), L = limits(model, s, clues), per = i => (s.avgMeans === 'tile' ? i.n : 1);
+  const toSeed = res => { const vars = {}; for (const n in res.Columns) vars[n] = res.Columns[n].Primal; return seedFrom(model, clues, vars); };
+  const solve = (lp, secs) => {
+    if (trivialInfeasible(lp, G)) return null;
+    try { const res = highs.solve(lpText(lp, G), { time_limit: secs, output_flag: false }); return res && res.Status === 'Optimal' && res.Columns ? res : null; } catch (err) { return null; }
+  };
+  const rows = [];
+  model.groups.forEach((g, gi) => {
+    const row = rowOf(clues, gi), avg = num(row.avg);
+    if (avg === null) return;
+    if ((s.avgMeans === 'tile' ? num(row.tiles) : num(row.count)) !== null) return;   // count already given
+    const ks = avgCounts(model, g, avg, s.avgMeans === 'tile' ? L.tMax : (L.nHi || 60));
+    if (!ks.length) return;
+    const near = guess && guess[gi] > 0 ? guess[gi] : ks[0];
+    rows.push({ gi, g, ks: ks.slice().sort((a, b) => Math.abs(a - near) - Math.abs(b - near) || a - b).slice(0, 4) });
+  });
+  if (!rows.length) return [];
+  let combos = [[]];
+  for (const r of rows) combos = combos.flatMap(c => r.ks.map((k, j) => [...c, [k, j]]));
+  combos.sort((a, b) => a.reduce((s, x) => s + x[1], 0) - b.reduce((s, x) => s + x[1], 0));
+  for (const combo of combos.slice(0, 16)) {
+    if (Date.now() - t0 > guessMs) break;
+    const lp = buildLP(model, clues, s, 'min', G);
+    lp.objective.vars = [];   // any board that fits will do: the sampler moves on from it
+    rows.forEach((r, j) => lp.subjectTo.push({ name: `k${r.gi}`, vars: model.items.filter(i => inGroup(i, r.g)).map(i => ({ name: 'x' + i.k, coef: per(i) })), bnds: { type: G.GLP_FX, lb: combo[j][0], ub: combo[j][0] } }));
+    const res = solve(lp, perSolve);
+    if (res) return [toSeed(res)];
+  }
+  const res = solve(avgPickLP(model, clues, s, G), Math.max(3, (budgetMs - (Date.now() - t0)) / 1000));
+  return res ? [toSeed(res)] : [];
+}
+
 // ------------------------------------------------------------------ sampler (Markov chain Monte Carlo)
 function rng(seed) { let a = seed >>> 0; return () => { a |= 0; a = a + 0x6D2B79F5 | 0; let t = Math.imul(a ^ a >>> 15, 1 | a); t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; }; }
 const LOGF = (() => { const a = [0]; for (let i = 1; i < 400; i++) a.push(a[i - 1] + Math.log(i)); return a; })();
@@ -266,6 +359,16 @@ export function sample(model, clues, s, opts = {}) {
     if (mx !== null) cons.push(new Constraint('max', gi, mx));
     if (one !== null) cons.push(new Constraint('one', gi, one));
   });
+  // which item counts can an average even belong to? Prices come in steps (every price is a multiple of 50, and
+  // most rows' prices of 500 or 1,000), so the row's sum must be a multiple of that step. A whole-number average fits
+  // almost any count, but a decimal one does not: 725,387.5 can only be 4, 8, 12... items. kGap[k] = how many items
+  // the row is from the nearest count that can work (0 = this count is possible). The rule for a match is unchanged.
+  for (const c of cons) if (c.kind === 'avg') {
+    const gcd = (a, b) => b ? gcd(b, a % b) : a;
+    const u = items.filter(i => inGroup(i, groups[c.gi])).reduce((a, i) => gcd(a, i.v), 0) || 1;
+    const KM = 200, ok = []; for (let k = 0; k <= KM; k++) ok.push(k > 0 && Math.floor((c.target * k + k) / u) * u >= c.target * k - k);
+    c.kGap = ok.map((_, k) => { for (let d = 0; d <= KM; d++) if (ok[k - d] || ok[k + d]) return d; return KM; });
+  }
   const consByGroup = groups.map((_, gi) => cons.filter(c => c.gi === gi));
   const GEO = geometry(clues);
   const slotsDef = (clues.reveals || []).map((rv, s_) => ({ allowed: allowedFor(model, rv, GEO.partialShapes[s_]), fixed: rv.item !== null && rv.item !== undefined }));
@@ -280,7 +383,7 @@ export function sample(model, clues, s, opts = {}) {
 
   const useVP = s.useValuePrior !== false;
   const results = [], near = [];
-  let bestE = Infinity;
+  let bestE = Infinity, bestPer = null;
   for (let ch = 0; ch < chains; ch++) {
     const R = rng((opts.seed || 12345) + ch * 7919);
     const pick = (cum, ks) => { const u = R() * cum[cum.length - 1]; let lo = 0, hi = cum.length - 1; while (lo < hi) { const m = (lo + hi) >> 1; if (cum[m] < u) lo = m + 1; else hi = m; } return ks[lo]; };
@@ -328,7 +431,11 @@ export function sample(model, clues, s, opts = {}) {
         if (c.kind === 'count') E += Math.abs(cnt[gi] - c.target);
         else if (c.kind === 'tiles') E += Math.abs(til[gi] - c.target) * 0.5;
         else if (c.kind === 'total') E += Math.abs(val[gi] - c.target) / sc;
-        else if (c.kind === 'avg') { const k = per[gi]; E += k > 0 ? Math.max(0, Math.abs(val[gi] - c.target * k) - k) / sc : 1; }
+        // averages: the size of a miss (scaled) PLUS a fixed step for missing at all, like a wrong count. Without the
+        // step, a near-miss on a million-scale row cost almost nothing, so the sampler sat just off a decimal average.
+        // an EMPTY row costs as much as being a whole average short (it used to cost a flat 1, less than a first
+        // item would, so the sampler emptied rows with an average to escape the clue)
+        else if (c.kind === 'avg') { const k = per[gi]; const d = k > 0 ? Math.max(0, Math.abs(val[gi] - c.target * k) - k) : c.target; E += d / sc + (d > 0 ? STEP : 0) + (k > 0 ? 0 : 0.5) + (c.kGap[Math.min(k, 200)] || 0); }
         else if (c.kind === 'max') E += c.a + (c.b > 0 ? 0 : 1);
         else if (c.kind === 'one') E += c.b > 0 ? 0 : 1;
       }
@@ -492,7 +599,7 @@ export function sample(model, clues, s, opts = {}) {
       const logA = logp + logq - lam * (E2 - E);
       if (Math.log(R()) < logA) E = E2; else undo();
       if (!burning && step % thin === 0) {
-        if (E < bestE) bestE = E;
+        if (E < bestE) { bestE = E; bestPer = Array.from(per); }
         if (exact()) { results.push(val[0]); if (opts.breakdown) { const b = opts.breakdown; b.n = (b.n || 0) + 1; for (let gi = 0; gi < NG; gi++) { b.v = b.v || new Float64Array(NG); b.c = b.c || new Float64Array(NG); b.v[gi] += val[gi]; b.c[gi] += cnt[gi]; } b.slots = (b.slots || 0) + slots.reduce((a, sl) => a + items[sl.cur].v, 0); } }
         else if (nearOK()) near.push(val[0]);
       }
@@ -504,11 +611,11 @@ export function sample(model, clues, s, opts = {}) {
   const k = s.spread && s.spread > 0 ? s.spread : 1;
   if (k !== 1 && use.length) { const m = use.reduce((a, b) => a + b, 0) / use.length; use = use.map(v => Math.max(0, m + k * (v - m))); }
   const quality = results.length >= 200 ? 'exact' : (use.length >= 100 ? 'approx' : (use.length ? 'weak' : 'none'));
-  if (!use.length) return { quality, n: 0, exact: results.length };
+  if (!use.length) return { quality, n: 0, exact: results.length, bestPer };
   const sorted = Float64Array.from(use).sort();
   const q = p => sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))];
   const mean = sorted.reduce((a, b) => a + b, 0) / sorted.length;
-  return { quality, n: sorted.length, exact: results.length, mean, p05: q(0.05), p25: q(0.25), p50: q(0.5), p75: q(0.75), p95: q(0.95), samples: Array.from(sorted.filter((_, i) => i % Math.max(1, Math.floor(sorted.length / 2000)) === 0)) };
+  return { quality, n: sorted.length, exact: results.length, bestPer, mean, p05: q(0.05), p25: q(0.25), p50: q(0.5), p75: q(0.75), p95: q(0.95), samples: Array.from(sorted.filter((_, i) => i % Math.max(1, Math.floor(sorted.length / 2000)) === 0)) };
 }
 
 // ------------------------------------------------------------------ bidding (open ascending auction)
