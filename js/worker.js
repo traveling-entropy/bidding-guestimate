@@ -1,6 +1,6 @@
 // Runs the sampler off the main thread so the page stays responsive while you type.
-import { DATA } from './data.js?v=202612110334';
-import { prepare, sample, avgSeeds } from './engine.js?v=202612110334';
+import { DATA } from './data.js?v=202612110417';
+import { prepare, sample, avgSeeds } from './engine.js?v=202612110417';
 
 const model = prepare(DATA);
 // the HiGHS solver (about 4 MB) is only loaded the first time averages leave too few matching boards

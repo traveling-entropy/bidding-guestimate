@@ -400,6 +400,7 @@ export function sample(model, clues, s, opts = {}) {
     let excess = 0;
     const seed = opts.seeds && opts.seeds.length ? opts.seeds[ch % opts.seeds.length] : null;
     const free = [];                         // item indices
+    const nSlots = slotsDef.length;
     const slots = slotsDef.map((sd, si) => ({ ...sd, cur: seed ? seed.slots[si] : pick(sd.cum, sd.allowed) }));
     const addItem = (k, sign) => {
       const it = items[k];
@@ -566,6 +567,10 @@ export function sample(model, clues, s, opts = {}) {
         // add a free item
         const r = Math.floor(R() * 5), k = drawR(r);
         logp += model.logCount[r](cnt[1 + r] + 1) - logCountR(r) + Math.log(cnt[1 + r] + 1) - Math.log(copies[k] + 1);
+        // the game reveals RANDOM items: seeing these m particular items is less likely on a board with more items
+        // (chance ~ 1 / (N (N-1) ... (N-m+1))). Without this, every reveal pushed the sampler toward fuller boards:
+        // with 30+ reveals late in a game it filled the grid and overestimated by ~25% (51 real late-game screenshots)
+        logp += Math.log(cnt[0] + 1 - nSlots) - Math.log(cnt[0] + 1);
         logq += Math.log(5) - Math.log(nFree + 1);
         addItem(k, 1); free.push(k);
         undo = () => { free.pop(); addItem(k, -1); };
@@ -573,6 +578,7 @@ export function sample(model, clues, s, opts = {}) {
         // remove a free item
         const j = Math.floor(R() * nFree), k = free[j], r = items[k].r;
         logp += model.logCount[r](cnt[1 + r] - 1) - logCountR(r) + Math.log(copies[k]) - Math.log(cnt[1 + r]);
+        logp += Math.log(cnt[0]) - Math.log(cnt[0] - nSlots);            // the reveal chance above, in reverse
         logq += Math.log(nFree) - Math.log(5);
         addItem(k, -1); free.splice(j, 1);
         undo = () => { free.splice(j, 0, k); addItem(k, 1); };
@@ -600,7 +606,7 @@ export function sample(model, clues, s, opts = {}) {
       if (Math.log(R()) < logA) E = E2; else undo();
       if (!burning && step % thin === 0) {
         if (E < bestE) { bestE = E; bestPer = Array.from(per); }
-        if (exact()) { results.push(val[0]); if (opts.breakdown) { const b = opts.breakdown; b.n = (b.n || 0) + 1; for (let gi = 0; gi < NG; gi++) { b.v = b.v || new Float64Array(NG); b.c = b.c || new Float64Array(NG); b.v[gi] += val[gi]; b.c[gi] += cnt[gi]; } b.slots = (b.slots || 0) + slots.reduce((a, sl) => a + items[sl.cur].v, 0); } }
+        if (exact()) { results.push(val[0]); if (opts.breakdown) { const b = opts.breakdown; b.n = (b.n || 0) + 1; for (let gi = 0; gi < NG; gi++) { b.v = b.v || new Float64Array(NG); b.c = b.c || new Float64Array(NG); b.v[gi] += val[gi]; b.c[gi] += cnt[gi]; } b.slots = (b.slots || 0) + slots.reduce((a, sl) => a + items[sl.cur].v, 0); b.T = (b.T || 0) + til[0]; b.slotTiles = (b.slotTiles || 0) + slots.reduce((a, sl) => a + items[sl.cur].n, 0); b.freeN = (b.freeN || 0) + free.length; } }
         else if (nearOK()) near.push(val[0]);
       }
     }

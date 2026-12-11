@@ -1,7 +1,7 @@
-import { DATA } from './data.js?v=202612110334';
-import { STR } from './i18n.js?v=202612110334';
-import { readReveals, identifyItems } from './ingame.js?v=202612110334';
-import { prepare, solveBounds, bidTable, allowedFor, prefixTiles, SHAPES, COLS, ROWS, DEFAULT_SETTINGS } from './engine.js?v=202612110334';
+import { DATA } from './data.js?v=202612110417';
+import { STR } from './i18n.js?v=202612110417';
+import { readReveals, identifyItems } from './ingame.js?v=202612110417';
+import { prepare, solveBounds, bidTable, allowedFor, prefixTiles, SHAPES, COLS, ROWS, DEFAULT_SETTINGS } from './engine.js?v=202612110417';
 
 const model = prepare(DATA);
 const RNAMES = ['Z', 'S', 'A', 'B', 'C'];
@@ -213,7 +213,7 @@ $('btn-reset').onclick = () => {
 };
 
 // ------------------------------------------------------------------ computation
-const worker = new Worker(new URL('./worker.js?v=202612110334', import.meta.url), { type: 'module' });
+const worker = new Worker(new URL('./worker.js?v=202612110417', import.meta.url), { type: 'module' });
 let glpkP = import('../vendor/glpk.js').then(m => m.default()).catch(err => { console.error(err); return null; });
 let reqId = 0, last = { bounds: null, post: null };
 let timer = null;
